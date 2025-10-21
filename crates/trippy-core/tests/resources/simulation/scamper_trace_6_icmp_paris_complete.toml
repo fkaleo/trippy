@@ -1,0 +1,68 @@
+# Scamper trace_6: ICMP Paris complete multi-hop trace
+# Replicates scamper-cvs-20251020/tests/common_trace.c::trace_6()
+#
+# Test scenario:
+# - Complex ICMP Paris traceroute with 7 TTL levels
+# - Multiple queries per hop (squeries = 3)
+# - 2 attempts per query
+# - Mix of responses: replies, timeouts, and echo replies
+# - Total probes: 14
+# - Stop reason: Completed (reached destination)
+#
+# Probe pattern:
+# - TTL 1: 2 probes → both reply from 192.0.2.4
+# - TTL 2: 2 probes → 1 reply from 192.0.2.5, 1 timeout
+# - TTL 3: 2 probes → both reply from 192.0.2.6
+# - TTL 4: 2 probes → both reply from 192.0.2.7
+# - TTL 5: 1 probe → echo reply from 192.0.2.2 (destination)
+# - TTL 6: 2 probes → both timeout
+# - TTL 7: 2 probes → both echo reply from 192.0.2.2
+#
+# Expected behavior:
+# - All packets have identical checksum (Paris requirement)
+# - Identifier: 120 (constant)
+# - Sequence: increments with each probe
+# - Stop hop: 5 (but continues to 7 for testing)
+
+name = "Scamper trace_6: ICMP Paris complete multi-hop trace"
+target = "192.0.2.2"
+protocol = "Icmp"
+multipath_strategy = "Paris"
+icmp_identifier = 120
+initial_sequence = 1
+
+# Scamper configuration
+# sport = 120
+# dport = 154
+# squeries = 3
+# attempts = 2
+# stop_hop = 5
+# hop_count = 7
+
+[[hops]]
+ttl = 1
+resp = { tag = "SingleHost", addr = "192.0.2.4", rtt_ms = 1 }
+
+[[hops]]
+ttl = 2
+resp = { tag = "SingleHost", addr = "192.0.2.5", rtt_ms = 4 }
+
+[[hops]]
+ttl = 3
+resp = { tag = "SingleHost", addr = "192.0.2.6", rtt_ms = 8 }
+
+[[hops]]
+ttl = 4
+resp = { tag = "SingleHost", addr = "192.0.2.7", rtt_ms = 279 }
+
+[[hops]]
+ttl = 5
+resp = { tag = "SingleHost", addr = "192.0.2.2", rtt_ms = 290 }
+
+[[hops]]
+ttl = 6
+resp = { tag = "NoResponse" }
+
+[[hops]]
+ttl = 7
+resp = { tag = "SingleHost", addr = "192.0.2.2", rtt_ms = 289 }

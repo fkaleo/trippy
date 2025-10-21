@@ -1,0 +1,26 @@
+# IPv6/ICMP Paris basic test
+# Tests basic ICMPv6 Paris functionality
+#
+# Expected behavior:
+# - All ICMPv6 packets have identical checksum (Paris requirement)
+# - Checksum calculation uses IPv6 pseudo-header
+# - Identifier is constant
+# - Sequence numbers increment
+
+name = "IPv6/ICMP Paris basic test"
+target = "fd00::103"
+protocol = "Icmp"
+multipath_strategy = "Paris"
+icmp_identifier = 1
+
+[[hops]]
+ttl = 1
+resp = { tag = "SingleHost", addr = "fd00::101", rtt_ms = 10 }
+
+[[hops]]
+ttl = 2
+resp = { tag = "SingleHost", addr = "fd00::102", rtt_ms = 20 }
+
+[[hops]]
+ttl = 3
+resp = { tag = "SingleHost", addr = "fd00::103", rtt_ms = 30 }

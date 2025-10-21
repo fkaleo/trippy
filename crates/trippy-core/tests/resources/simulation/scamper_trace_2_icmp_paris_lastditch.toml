@@ -1,0 +1,37 @@
+# Scamper trace_2: ICMP Paris with last-ditch probe
+# Replicates scamper-cvs-20251020/tests/common_trace.c::trace_2()
+#
+# Test scenario:
+# - Based on trace_1 (2 hops with gaplimit)
+# - Adds last-ditch probe at high TTL (255)
+# - Last-ditch probe receives ICMP Echo Reply from destination
+# - Tests echo reply handling in Paris mode
+#
+# Expected behavior:
+# - Same as trace_1 for first 2 hops
+# - Additional probe at TTL 255 reaches destination
+# - Receives ICMP_ECHOREPLY (type=0, code=0)
+# - All packets maintain same checksum (Paris requirement)
+
+name = "Scamper trace_2: ICMP Paris with last-ditch probe"
+target = "192.0.2.2"
+protocol = "Icmp"
+multipath_strategy = "Paris"
+icmp_identifier = 120
+initial_sequence = 1
+
+# Scamper configuration
+# gapaction = 2 (send last-ditch probe)
+
+[[hops]]
+ttl = 1
+resp = { tag = "SingleHost", addr = "192.0.2.4", rtt_ms = 253 }
+
+[[hops]]
+ttl = 2
+resp = { tag = "SingleHost", addr = "192.0.2.5", rtt_ms = 234 }
+
+# Last-ditch probe at high TTL reaching destination
+[[hops]]
+ttl = 255
+resp = { tag = "SingleHost", addr = "192.0.2.2", rtt_ms = 534 }

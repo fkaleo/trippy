@@ -1,0 +1,26 @@
+# IPv4/ICMP Paris with TOS
+# Tests ICMP Paris with Type of Service (DSCP/ECN) field set
+#
+# Expected behavior:
+# - TOS field is preserved
+# - Checksum calculation accounts for TOS
+# - Paris behavior works with non-zero TOS
+
+name = "IPv4/ICMP Paris with TOS"
+target = "10.0.0.103"
+protocol = "Icmp"
+multipath_strategy = "Paris"
+icmp_identifier = 1
+tos = 0x10
+
+[[hops]]
+ttl = 1
+resp = { tag = "SingleHost", addr = "10.0.0.101", rtt_ms = 10 }
+
+[[hops]]
+ttl = 2
+resp = { tag = "SingleHost", addr = "10.0.0.102", rtt_ms = 20 }
+
+[[hops]]
+ttl = 3
+resp = { tag = "SingleHost", addr = "10.0.0.103", rtt_ms = 30 }

@@ -49,6 +49,17 @@ macro_rules! sim {
 #[test_case(sim!("ipv4_udp_dublin_fixed_both.toml"))]
 #[test_case(sim!("ipv4_udp_classic_privileged_tos.toml"))]
 #[test_case(sim!("ipv4_tcp_fixed_dest.toml"))]
+#[test_case(sim!("scamper_trace_1_icmp_paris_gaplimit.toml"))]
+#[test_case(sim!("scamper_trace_2_icmp_paris_lastditch.toml"))]
+#[test_case(sim!("scamper_trace_6_icmp_paris_complete.toml"))]
+#[test_case(sim!("scamper_trace_8_icmp_paris_error.toml"))]
+#[test_case(sim!("ipv4_icmp_paris_basic.toml"))]
+#[test_case(sim!("ipv4_icmp_paris_gaps.toml"))]
+#[test_case(sim!("ipv4_icmp_paris_large_packet.toml"))]
+#[test_case(sim!("ipv4_icmp_paris_tos.toml"))]
+#[test_case(sim!("ipv4_icmp_paris_wrap.toml"))]
+#[test_case(sim!("ipv4_icmp_paris_multi_round.toml"))]
+#[test_case(sim!("ipv6_icmp_paris_basic.toml"))]
 fn test_simulation(simulation: Simulation) -> anyhow::Result<()> {
     run_simulation_with_retry(simulation)
 }

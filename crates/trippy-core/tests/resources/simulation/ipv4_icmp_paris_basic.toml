@@ -1,0 +1,26 @@
+# IPv4/ICMP Paris basic test
+# Tests basic ICMP Paris functionality with a simple 3-hop path
+#
+# Expected behavior:
+# - All ICMP packets have identical checksum (Paris requirement)
+# - Identifier is constant
+# - Sequence numbers increment
+# - All probes follow same path through any load balancers
+
+name = "IPv4/ICMP Paris basic test"
+target = "10.0.0.103"
+protocol = "Icmp"
+multipath_strategy = "Paris"
+icmp_identifier = 1
+
+[[hops]]
+ttl = 1
+resp = { tag = "SingleHost", addr = "10.0.0.101", rtt_ms = 10 }
+
+[[hops]]
+ttl = 2
+resp = { tag = "SingleHost", addr = "10.0.0.102", rtt_ms = 20 }
+
+[[hops]]
+ttl = 3
+resp = { tag = "SingleHost", addr = "10.0.0.103", rtt_ms = 30 }
