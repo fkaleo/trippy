@@ -28,6 +28,7 @@ name = "Scamper trace_6: ICMP Paris complete multi-hop trace"
 target = "192.0.2.2"
 protocol = "Icmp"
 multipath_strategy = "Paris"
+port_direction = { tag = "FixedDest", value = 154 }
 icmp_identifier = 120
 initial_sequence = 1
 

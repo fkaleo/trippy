@@ -907,13 +907,11 @@ fn validate_protocol_strategy(
     strategy: MultipathStrategy,
 ) -> anyhow::Result<()> {
     match (protocol, strategy) {
-        (Protocol::Tcp | Protocol::Icmp, MultipathStrategy::Classic) | (Protocol::Udp, _) => Ok(()),
-        (Protocol::Icmp, MultipathStrategy::Paris) => {
-            Err(anyhow!("Paris multipath strategy not support for icmp"))
-        }
+        (Protocol::Icmp, MultipathStrategy::Classic | MultipathStrategy::Paris) | (Protocol::Udp, _) => Ok(()),
         (Protocol::Icmp, MultipathStrategy::Dublin) => {
             Err(anyhow!("Dublin multipath strategy not support for icmp"))
         }
+        (Protocol::Tcp, MultipathStrategy::Classic) => Ok(()),
         (Protocol::Tcp, MultipathStrategy::Paris) => Err(anyhow!(
             "Paris multipath strategy not yet supported for tcp"
         )),

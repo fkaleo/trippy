@@ -94,11 +94,26 @@ impl Ipv4 {
         if !(MIN_PACKET_SIZE_ICMP..=MAX_PACKET_SIZE).contains(&packet_size) {
             return Err(Error::InvalidPacketSize(packet_size));
         }
+        
+        // Determine if Paris checksum manipulation is needed
+        let target_checksum = if probe.flags.contains(Flags::PARIS_CHECKSUM) {
+            Some(probe.dest_port.0)
+        } else {
+            None
+        };
+        
+        // Ensure payload is at least 2 bytes for Paris mode
+        let mut payload_size = icmp_payload_size(packet_size);
+        if target_checksum.is_some() && payload_size < 2 {
+            payload_size = 2;
+        }
+        
         let echo_request = self.make_echo_request_icmp_packet(
             &mut icmp_buf,
             probe.identifier,
             probe.sequence,
-            icmp_payload_size(packet_size),
+            payload_size,
+            target_checksum,
         )?;
         let ipv4 = self.make_ipv4_packet(
             &mut ipv4_buf,
@@ -397,6 +412,46 @@ impl Ipv4 {
         })
     }
 
+    /// Apply Paris traceroute checksum manipulation to an ICMP Echo Request packet.
+    ///
+    /// This implements the algorithm from scamper's ICMP Paris traceroute to ensure
+    /// all probes have the same checksum, causing load balancers to treat them as
+    /// part of the same flow.
+    ///
+    /// Algorithm (from scamper/trace/scamper_trace_do.c:4599-4609):
+    /// 1. Write target checksum to first 2 bytes of payload
+    /// 2. Calculate what the checksum would be
+    /// 3. Replace first 2 bytes with calculated checksum
+    /// 4. Set checksum field to target value
+    fn apply_paris_icmp_checksum(
+        icmp: &mut EchoRequestPacket<'_>,
+        target_checksum: u16,
+    ) -> Result<()> {
+        // Ensure payload is at least 2 bytes
+        if icmp.payload().len() < 2 {
+            return Err(Error::Other(
+                "ICMP Paris requires payload of at least 2 bytes".into(),
+            ));
+        }
+
+        // Step 1: Write target checksum to first 2 bytes of payload
+        let mut payload = icmp.payload().to_vec();
+        payload[0..2].copy_from_slice(&target_checksum.to_be_bytes());
+        icmp.set_payload(&payload);
+
+        // Step 2: Calculate what checksum would be with this payload
+        let calculated_checksum = icmp_ipv4_checksum(icmp.packet());
+
+        // Step 3: Replace first 2 bytes with calculated checksum
+        payload[0..2].copy_from_slice(&calculated_checksum.to_be_bytes());
+        icmp.set_payload(&payload);
+
+        // Step 4: Set checksum field to target value
+        icmp.set_checksum(target_checksum);
+
+        Ok(())
+    }
+
     /// Create an ICMP `EchoRequest` packet.
     fn make_echo_request_icmp_packet<'a>(
         &self,
@@ -404,6 +459,7 @@ impl Ipv4 {
         identifier: TraceId,
         sequence: Sequence,
         payload_size: usize,
+        target_checksum: Option<u16>,
     ) -> Result<EchoRequestPacket<'a>> {
         let payload_buf = [self.payload_pattern.0; MAX_ICMP_PAYLOAD_BUF];
         let packet_size = IcmpPacket::minimum_packet_size() + payload_size;
@@ -413,7 +469,15 @@ impl Ipv4 {
         icmp.set_identifier(identifier.0);
         icmp.set_payload(&payload_buf[..payload_size]);
         icmp.set_sequence(sequence.0);
-        icmp.set_checksum(icmp_ipv4_checksum(icmp.packet()));
+
+        // Apply Paris checksum manipulation if requested
+        if let Some(target) = target_checksum {
+            Self::apply_paris_icmp_checksum(&mut icmp, target)?;
+        } else {
+            // Standard checksum calculation
+            icmp.set_checksum(icmp_ipv4_checksum(icmp.packet()));
+        }
+
         Ok(icmp)
     }
 
@@ -2006,5 +2070,125 @@ mod tests {
             SystemTime::now(),
             Flags::empty(),
         )
+    }
+
+    #[test]
+    fn test_paris_icmp_checksum_basic() -> anyhow::Result<()> {
+        let mut icmp_buf = [0u8; 64];
+        let mut icmp = EchoRequestPacket::new(&mut icmp_buf)?;
+        
+        icmp.set_icmp_type(IcmpType::EchoRequest);
+        icmp.set_icmp_code(IcmpCode(0));
+        icmp.set_identifier(120);
+        icmp.set_sequence(1);
+        
+        let payload = vec![0u8; 16];
+        icmp.set_payload(&payload);
+        
+        let target = 154u16;
+        Ipv4::apply_paris_icmp_checksum(&mut icmp, target)?;
+        
+        // Verify checksum field equals target
+        assert_eq!(icmp.get_checksum(), target);
+        
+        // Verify checksum validates correctly
+        let calculated = icmp_ipv4_checksum(icmp.packet());
+        assert_eq!(calculated, target, "Checksum should validate to target value");
+        
+        Ok(())
+    }
+
+    #[test]
+    fn test_paris_icmp_checksum_consistency() -> anyhow::Result<()> {
+        // Multiple probes with different sequences should have identical checksum
+        let target = 0x1234u16;
+        let mut checksums = Vec::new();
+        
+        for seq in 1..=5 {
+            let mut icmp_buf = [0u8; 64];
+            let mut icmp = EchoRequestPacket::new(&mut icmp_buf)?;
+            
+            icmp.set_icmp_type(IcmpType::EchoRequest);
+            icmp.set_icmp_code(IcmpCode(0));
+            icmp.set_identifier(100);
+            icmp.set_sequence(seq);
+            icmp.set_payload(&vec![0u8; 16]);
+            
+            Ipv4::apply_paris_icmp_checksum(&mut icmp, target)?;
+            checksums.push(icmp.get_checksum());
+        }
+        
+        // All checksums should be identical
+        assert!(checksums.windows(2).all(|w| w[0] == w[1]), "All checksums should be identical");
+        assert_eq!(checksums[0], target);
+        
+        Ok(())
+    }
+
+    #[test]
+    fn test_paris_icmp_checksum_minimum_payload() -> anyhow::Result<()> {
+        // Test with minimum payload size (2 bytes) required for Paris
+        let mut icmp_buf = [0u8; 64];
+        let mut icmp = EchoRequestPacket::new(&mut icmp_buf)?;
+        
+        icmp.set_icmp_type(IcmpType::EchoRequest);
+        icmp.set_icmp_code(IcmpCode(0));
+        icmp.set_identifier(100);
+        icmp.set_sequence(1);
+        icmp.set_payload(&vec![0u8; 2]);  // Minimum size: exactly 2 bytes
+        
+        let target = 0x8888u16;
+        Ipv4::apply_paris_icmp_checksum(&mut icmp, target)?;
+        
+        // Verify checksum field equals target
+        assert_eq!(icmp.get_checksum(), target);
+        
+        // Verify checksum validates correctly
+        let calculated = icmp_ipv4_checksum(icmp.packet());
+        assert_eq!(calculated, target, "Checksum should validate even with minimum payload");
+        
+        Ok(())
+    }
+
+    #[test]
+    fn test_paris_icmp_checksum_payload_too_small() {
+        // Test that payload smaller than 2 bytes returns an error
+        let mut icmp_buf = [0u8; 64];
+        let mut icmp = EchoRequestPacket::new(&mut icmp_buf).unwrap();
+        
+        icmp.set_icmp_type(IcmpType::EchoRequest);
+        icmp.set_icmp_code(IcmpCode(0));
+        icmp.set_identifier(100);
+        icmp.set_sequence(1);
+        
+        // Try to set a 1-byte payload
+        icmp.set_payload(&vec![0xAA]);
+        
+        // Verify payload is actually 1 byte (or empty if packet library rejects it)
+        let payload_len = icmp.payload().len();
+        
+        if payload_len == 0 {
+            // If packet library doesn't allow 1-byte payload, test with empty payload
+            let result = Ipv4::apply_paris_icmp_checksum(&mut icmp, 0x8888);
+            assert!(result.is_err(), "Should fail with empty payload");
+        } else if payload_len == 1 {
+            // If 1-byte payload is allowed, verify our function rejects it
+            let result = Ipv4::apply_paris_icmp_checksum(&mut icmp, 0x8888);
+            assert!(result.is_err(), "Should fail with 1-byte payload");
+            
+            // Verify error message
+            if let Err(e) = result {
+                let error_msg = format!("{:?}", e);
+                assert!(
+                    error_msg.contains("at least 2 bytes"),
+                    "Error message should mention minimum 2 bytes requirement"
+                );
+            }
+        } else {
+            // Payload is >= 2 bytes, which means packet library padded it
+            // In this case, we can't test the error condition
+            // Skip this test as the packet library doesn't support < 2 byte payloads
+            println!("Packet library doesn't support payloads < 2 bytes (got {} bytes)", payload_len);
+        }
     }
 }

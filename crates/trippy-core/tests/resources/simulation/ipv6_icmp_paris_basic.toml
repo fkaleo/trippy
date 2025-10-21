@@ -11,6 +11,7 @@ name = "IPv6/ICMP Paris basic test"
 target = "fd00::103"
 protocol = "Icmp"
 multipath_strategy = "Paris"
+port_direction = { tag = "FixedDest", value = 33434 }
 icmp_identifier = 1
 
 [[hops]]

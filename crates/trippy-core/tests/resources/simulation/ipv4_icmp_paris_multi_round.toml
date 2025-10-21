@@ -10,6 +10,7 @@ name = "IPv4/ICMP Paris checksum consistency"
 target = "10.0.0.103"
 protocol = "Icmp"
 multipath_strategy = "Paris"
+port_direction = { tag = "FixedDest", value = 33434 }
 icmp_identifier = 1
 rounds = 3
 

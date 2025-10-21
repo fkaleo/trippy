@@ -10,6 +10,7 @@ name = "IPv4/ICMP Paris with gaps"
 target = "10.0.0.105"
 protocol = "Icmp"
 multipath_strategy = "Paris"
+port_direction = { tag = "FixedDest", value = 33434 }
 icmp_identifier = 1
 
 [[hops]]

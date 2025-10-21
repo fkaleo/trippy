@@ -1084,13 +1084,39 @@ mod state {
         }
 
         /// Determine the `src_port`, `dest_port` and `identifier` for the current ICMP probe.
-        const fn probe_icmp_data(&self) -> (Port, Port, TraceId, Flags) {
-            (
-                Port(0),
-                Port(0),
-                self.config.trace_identifier,
-                Flags::empty(),
-            )
+        fn probe_icmp_data(&self) -> (Port, Port, TraceId, Flags) {
+            match self.config.multipath_strategy {
+                MultipathStrategy::Classic => (
+                    Port(0),
+                    Port(0),
+                    self.config.trace_identifier,
+                    Flags::empty(),
+                ),
+                MultipathStrategy::Paris => {
+                    // For ICMP Paris, use dest_port to store target checksum
+                    // Use port_direction if specified, otherwise use trace_identifier
+                    let target_checksum = match self.config.port_direction {
+                        PortDirection::FixedDest(port) => port.0,
+                        PortDirection::FixedBoth(_, dest_port) => dest_port.0,
+                        _ => self.config.trace_identifier.0,
+                    };
+                    (
+                        Port(0),
+                        Port(target_checksum),
+                        self.config.trace_identifier,
+                        Flags::PARIS_CHECKSUM,
+                    )
+                }
+                MultipathStrategy::Dublin => {
+                    // Dublin not supported for ICMP
+                    (
+                        Port(0),
+                        Port(0),
+                        self.config.trace_identifier,
+                        Flags::empty(),
+                    )
+                }
+            }
         }
 
         /// Determine the `src_port`, `dest_port` and `identifier` for the current UDP probe.

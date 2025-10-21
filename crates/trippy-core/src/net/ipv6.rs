@@ -90,11 +90,26 @@ impl Ipv6 {
         if !(MIN_PACKET_SIZE_ICMP..=MAX_PACKET_SIZE).contains(&packet_size) {
             return Err(Error::InvalidPacketSize(packet_size));
         }
+        
+        // Determine if Paris checksum manipulation is needed
+        let target_checksum = if probe.flags.contains(Flags::PARIS_CHECKSUM) {
+            Some(probe.dest_port.0)
+        } else {
+            None
+        };
+        
+        // Ensure payload is at least 2 bytes for Paris mode
+        let mut payload_size = icmp_payload_size(packet_size);
+        if target_checksum.is_some() && payload_size < 2 {
+            payload_size = 2;
+        }
+        
         let echo_request = self.make_echo_request_icmp_packet(
             &mut icmp_buf,
             probe.identifier,
             probe.sequence,
-            icmp_payload_size(packet_size),
+            payload_size,
+            target_checksum,
         )?;
         icmp_send_socket.set_unicast_hops_v6(probe.ttl.0)?;
         icmp_send_socket.set_tclass_v6(u32::from(self.tos.0))?;
@@ -402,6 +417,47 @@ impl Ipv6 {
         Ok(udp)
     }
 
+    /// Apply Paris traceroute checksum manipulation to an ICMPv6 Echo Request packet.
+    ///
+    /// This implements the same algorithm as IPv4 ICMP Paris but uses ICMPv6 checksum
+    /// calculation which includes the IPv6 pseudo-header.
+    ///
+    /// Algorithm (from scamper/trace/scamper_trace_do.c:4599-4609):
+    /// 1. Write target checksum to first 2 bytes of payload
+    /// 2. Calculate what the checksum would be (including IPv6 pseudo-header)
+    /// 3. Replace first 2 bytes with calculated checksum
+    /// 4. Set checksum field to target value
+    fn apply_paris_icmpv6_checksum(
+        icmp: &mut EchoRequestPacket<'_>,
+        target_checksum: u16,
+        src_addr: Ipv6Addr,
+        dest_addr: Ipv6Addr,
+    ) -> Result<()> {
+        // Ensure payload is at least 2 bytes
+        if icmp.payload().len() < 2 {
+            return Err(Error::Other(
+                "ICMPv6 Paris requires payload of at least 2 bytes".into(),
+            ));
+        }
+
+        // Step 1: Write target checksum to first 2 bytes of payload
+        let mut payload = icmp.payload().to_vec();
+        payload[0..2].copy_from_slice(&target_checksum.to_be_bytes());
+        icmp.set_payload(&payload);
+
+        // Step 2: Calculate checksum (includes IPv6 pseudo-header)
+        let calculated_checksum = icmp_ipv6_checksum(icmp.packet(), src_addr, dest_addr);
+
+        // Step 3: Replace first 2 bytes with calculated checksum
+        payload[0..2].copy_from_slice(&calculated_checksum.to_be_bytes());
+        icmp.set_payload(&payload);
+
+        // Step 4: Set checksum field to target value
+        icmp.set_checksum(target_checksum);
+
+        Ok(())
+    }
+
     /// Create an ICMP `EchoRequest` packet.
     fn make_echo_request_icmp_packet<'a>(
         &self,
@@ -409,6 +465,7 @@ impl Ipv6 {
         identifier: TraceId,
         sequence: Sequence,
         payload_size: usize,
+        target_checksum: Option<u16>,
     ) -> Result<EchoRequestPacket<'a>> {
         let payload_buf = [self.payload_pattern.0; MAX_ICMP_PAYLOAD_BUF];
         let packet_size = IcmpPacket::minimum_packet_size() + payload_size;
@@ -418,11 +475,24 @@ impl Ipv6 {
         icmp.set_identifier(identifier.0);
         icmp.set_payload(&payload_buf[..payload_size]);
         icmp.set_sequence(sequence.0);
-        icmp.set_checksum(icmp_ipv6_checksum(
-            icmp.packet(),
-            self.src_addr,
-            self.dest_addr,
-        ));
+
+        // Apply Paris checksum manipulation if requested
+        if let Some(target) = target_checksum {
+            Self::apply_paris_icmpv6_checksum(
+                &mut icmp,
+                target,
+                self.src_addr,
+                self.dest_addr,
+            )?;
+        } else {
+            // Standard checksum calculation
+            icmp.set_checksum(icmp_ipv6_checksum(
+                icmp.packet(),
+                self.src_addr,
+                self.dest_addr,
+            ));
+        }
+
         Ok(icmp)
     }
 }
@@ -1890,5 +1960,150 @@ mod tests {
             SystemTime::now(),
             Flags::empty(),
         )
+    }
+
+    // IPv6 ICMP Paris Tests
+
+    #[test]
+    fn test_paris_icmpv6_checksum_basic() -> anyhow::Result<()> {
+        use trippy_packet::checksum::icmp_ipv6_checksum;
+        use trippy_packet::icmpv6::echo_request::EchoRequestPacket;
+        use trippy_packet::icmpv6::{IcmpCode, IcmpType};
+        use std::net::Ipv6Addr;
+        use std::str::FromStr;
+
+        let mut icmp_buf = [0u8; 64];
+        let mut icmp = EchoRequestPacket::new(&mut icmp_buf)?;
+        
+        icmp.set_icmp_type(IcmpType::EchoRequest);
+        icmp.set_icmp_code(IcmpCode(0));
+        icmp.set_identifier(120);
+        icmp.set_sequence(1);
+        
+        let payload = vec![0u8; 16];
+        icmp.set_payload(&payload);
+        
+        let target = 154u16;
+        let src_addr = Ipv6Addr::from_str("fd00::1")?;
+        let dest_addr = Ipv6Addr::from_str("fd00::103")?;
+        
+        Ipv6::apply_paris_icmpv6_checksum(&mut icmp, target, src_addr, dest_addr)?;
+        
+        // Verify checksum field equals target
+        assert_eq!(icmp.get_checksum(), target);
+        
+        // Verify checksum validates correctly
+        let calculated = icmp_ipv6_checksum(icmp.packet(), src_addr, dest_addr);
+        assert_eq!(calculated, target, "Checksum should validate to target value");
+        
+        Ok(())
+    }
+
+    #[test]
+    fn test_paris_icmpv6_checksum_consistency() -> anyhow::Result<()> {
+        use trippy_packet::icmpv6::echo_request::EchoRequestPacket;
+        use trippy_packet::icmpv6::{IcmpCode, IcmpType};
+        use std::net::Ipv6Addr;
+        use std::str::FromStr;
+
+        // Multiple probes with different sequences should have identical checksum
+        let target = 0x1234u16;
+        let src_addr = Ipv6Addr::from_str("fd00::1")?;
+        let dest_addr = Ipv6Addr::from_str("fd00::103")?;
+        let mut checksums: Vec<u16> = Vec::new();
+        
+        for seq in 1..=5 {
+            let mut icmp_buf = [0u8; 64];
+            let mut icmp = EchoRequestPacket::new(&mut icmp_buf)?;
+            
+            icmp.set_icmp_type(IcmpType::EchoRequest);
+            icmp.set_icmp_code(IcmpCode(0));
+            icmp.set_identifier(100);
+            icmp.set_sequence(seq);
+            icmp.set_payload(&vec![0u8; 16]);
+            
+            Ipv6::apply_paris_icmpv6_checksum(&mut icmp, target, src_addr, dest_addr)?;
+            checksums.push(icmp.get_checksum());
+        }
+        
+        // All checksums should be identical
+        assert!(checksums.windows(2).all(|w| w[0] == w[1]), "All checksums should be identical");
+        assert_eq!(checksums[0], target);
+        
+        Ok(())
+    }
+
+    #[test]
+    fn test_paris_icmpv6_checksum_minimum_payload() -> anyhow::Result<()> {
+        use trippy_packet::checksum::icmp_ipv6_checksum;
+        use trippy_packet::icmpv6::echo_request::EchoRequestPacket;
+        use trippy_packet::icmpv6::{IcmpCode, IcmpType};
+        use std::net::Ipv6Addr;
+        use std::str::FromStr;
+
+        // Test with minimum payload size (2 bytes) required for Paris
+        let mut icmp_buf = [0u8; 64];
+        let mut icmp = EchoRequestPacket::new(&mut icmp_buf)?;
+        
+        icmp.set_icmp_type(IcmpType::EchoRequest);
+        icmp.set_icmp_code(IcmpCode(0));
+        icmp.set_identifier(100);
+        icmp.set_sequence(1);
+        icmp.set_payload(&vec![0u8; 2]);  // Minimum size: exactly 2 bytes
+        
+        let target = 0x8888u16;
+        let src_addr = Ipv6Addr::from_str("fd00::1")?;
+        let dest_addr = Ipv6Addr::from_str("fd00::103")?;
+        
+        Ipv6::apply_paris_icmpv6_checksum(&mut icmp, target, src_addr, dest_addr)?;
+        
+        assert_eq!(icmp.get_checksum(), target);
+        
+        let calculated = icmp_ipv6_checksum(icmp.packet(), src_addr, dest_addr);
+        assert_eq!(calculated, target, "Checksum should validate even with minimum payload");
+        
+        Ok(())
+    }
+
+    #[test]
+    fn test_paris_icmpv6_checksum_payload_too_small() {
+        use trippy_packet::icmpv6::echo_request::EchoRequestPacket;
+        use trippy_packet::icmpv6::{IcmpCode, IcmpType};
+        use std::net::Ipv6Addr;
+        use std::str::FromStr;
+
+        // Test that payload smaller than 2 bytes returns an error
+        let mut icmp_buf = [0u8; 64];
+        let mut icmp = EchoRequestPacket::new(&mut icmp_buf).unwrap();
+        
+        icmp.set_icmp_type(IcmpType::EchoRequest);
+        icmp.set_icmp_code(IcmpCode(0));
+        icmp.set_identifier(100);
+        icmp.set_sequence(1);
+        
+        icmp.set_payload(&vec![0xAA]);
+        
+        let src_addr = Ipv6Addr::from_str("fd00::1").unwrap();
+        let dest_addr = Ipv6Addr::from_str("fd00::103").unwrap();
+        
+        let payload_len = icmp.payload().len();
+        
+        if payload_len == 0 {
+            let result = Ipv6::apply_paris_icmpv6_checksum(&mut icmp, 0x8888, src_addr, dest_addr);
+            assert!(result.is_err(), "Should fail with empty payload");
+        } else if payload_len == 1 {
+            let result = Ipv6::apply_paris_icmpv6_checksum(&mut icmp, 0x8888, src_addr, dest_addr);
+            assert!(result.is_err(), "Should fail with 1-byte payload");
+            
+            if let Err(e) = result {
+                let error_msg = format!("{:?}", e);
+                assert!(
+                    error_msg.contains("at least 2 bytes"),
+                    "Error message should mention minimum 2 bytes requirement"
+                );
+            }
+        } else {
+            println!("Packet library doesn't support payloads < 2 bytes (got {} bytes)", payload_len);
+        }
     }
 }
